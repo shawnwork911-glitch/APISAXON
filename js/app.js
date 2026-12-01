@@ -155,6 +155,12 @@ const App = (() => {
     });
     qs("stationsModalOverlay").addEventListener("click", (e) => { if (e.target.id === "stationsModalOverlay") closeStationsModal(); });
     qs("stationsModalTable").addEventListener("input", (e) => {
+      if (e.target.classList.contains("modalStationNoteInput")) {
+        // Notes don't affect grouping, so just store the text (saved on "change").
+        stationsModalState.stationNotes = stationsModalState.stationNotes || {};
+        stationsModalState.stationNotes[e.target.dataset.station] = e.target.value;
+        return;
+      }
       if (!e.target.classList.contains("modalStationFacilityInput")) return;
       stationsModalState.stationFacility[e.target.dataset.station] = e.target.value;
       renderStationsModalFacilityTable();
@@ -339,6 +345,7 @@ const App = (() => {
     stationsModalState = conn.templateSettings ? JSON.parse(JSON.stringify(conn.templateSettings)) : TemplateExport.defaultSettings("1");
     stationsModalState.stationFacility = stationsModalState.stationFacility || {};
     stationsModalState.facilityGroups = stationsModalState.facilityGroups || {};
+    stationsModalState.stationNotes = stationsModalState.stationNotes || {}; // free-text note per station id
 
     renderStationsModalTable(conn);
     renderStationsModalFacilityTable();
@@ -651,13 +658,16 @@ const App = (() => {
       wrap.innerHTML = `<tbody><tr><td class="field-help">No stations cached yet — re-run "Test & Connect" on this company to fetch the station list.</td></tr></tbody>`;
       return;
     }
-    wrap.innerHTML = `<thead><tr><th>Station</th><th>facility_id</th></tr></thead><tbody>` +
+    wrap.innerHTML = `<thead><tr><th>Station</th><th>facility_id</th><th>Note</th></tr></thead><tbody>` +
       stations.map(s => `
         <tr>
           <td>${escapeHtml(s.name)}${s.notInApi ? ' <span class="pill warn" title="Not returned by the brand\'s API at the last resync. Kept so its stored data and IDs stay valid.">not in API</span>' : ""}<div class="station-list-code">${escapeHtml(s.id)}</div></td>
           <td><input type="text" class="modalStationFacilityInput" data-station="${escapeHtml(s.id)}"
                      value="${escapeHtml(stationsModalState.stationFacility[s.id] || "")}"
                      placeholder="${escapeHtml(s.id)}"></td>
+          <td><input type="text" class="modalStationNoteInput" data-station="${escapeHtml(s.id)}"
+                     value="${escapeHtml((stationsModalState.stationNotes || {})[s.id] || "")}"
+                     placeholder="Add a note…" maxlength="500" style="min-width:160px;"></td>
         </tr>`).join("") + `</tbody>`;
   }
 
@@ -789,7 +799,9 @@ const App = (() => {
     if (stationsModalDirty) {
       const conn = connections.find(c => c.id === stationsModalConnId);
       const map = conn?.templateSettings?.stationFacility || {};
-      Audit.log("Edit company facility settings", conn?.companyName || "", Object.entries(map).map(([st, f]) => `${st}→${f || "(none)"}`).join(", "));
+      const noteCount = Object.values(conn?.templateSettings?.stationNotes || {}).filter(v => (v || "").trim()).length;
+      Audit.log("Edit company facility settings", conn?.companyName || "", Object.entries(map).map(([st, f]) => `${st}→${f || "(none)"}`).join(", ")
+        + (noteCount ? ` · ${noteCount} station note(s)` : ""));
       stationsModalDirty = false;
     }
     if (currentView === "dashboard") renderDashboard(); // refresh the missing-facility_id badge without a full reload
