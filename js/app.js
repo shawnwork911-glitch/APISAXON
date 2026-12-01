@@ -2285,14 +2285,15 @@ const App = (() => {
           jobRow.querySelector(".job-status").textContent += ` · Sheet sync failed (${e.message}) — progress not saved, this range will be fetched again on the next run`;
         }
       }
-      conn.cursor = syncFailed ? cursorBefore : job.connection.cursor;
+      // No-data runs roll the cursor back too, so a later retry re-fetches the range.
+      conn.cursor = (syncFailed || job.noData) ? cursorBefore : job.connection.cursor;
       job.connection.cursor = conn.cursor;
       if (job.status === "done" && !syncFailed) {
         delete conn.pendingJob[resolution]; // fully caught up — nothing left to resume
       }
       await SheetsClient.saveConnection(conn).catch(() => {});
       Audit.log("Data extraction", conn.companyName,
-        `${resolution} · ${startDate} → ${endDate} · ${stationIds.length} station(s) · Status: ${job.status} · ${job.rowsCollected.length} row(s)`
+        `${resolution} · ${startDate} → ${endDate} · ${stationIds.length} station(s) · Status: ${job.noData ? "FAILED (no data returned)" : job.status} · ${job.rowsCollected.length} row(s)`
         + (syncFailed ? " · Sheet sync FAILED (cursor not advanced)" : ""));
       job._downloadRows = job.rowsCollected;
       jobRow._job = job;
@@ -2415,8 +2416,12 @@ const App = (() => {
     if (prog.hasData) statusText += ` · extracted up to ${cursor} (${prog.done} of ${prog.total} ${prog.unit}s)`;
     if (job.status === "paused" && job.pausedReason === "quota") statusText += " (daily quota reached — resumes tomorrow / next run)";
     if (job.status === "stopped") statusText = `${job.rowsCollected.length} rows · Cancelled`;
-    if (job.status === "error") statusText = `Error: ${job.error}`;
+    if (job.status === "error") {
+      statusText = job.noData ? job.error : `Error: ${job.error}`;
+      if (job.noData) jobRow.querySelector(".job-bar-fill").style.width = "0%";
+    }
     jobRow.querySelector(".job-status").textContent = statusText;
+    jobRow.querySelector(".job-status").style.color = job.status === "error" ? "var(--err)" : "";
 
     if (job.status !== "running" && job.status !== "queued") {
       const cancelBtn = jobRow.querySelector(".job-cancel");

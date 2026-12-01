@@ -96,7 +96,17 @@ const ExtractionEngine = (() => {
         }
       }
 
-      if (job.status === "running") job.status = "done";
+      if (job.status === "running") {
+        if (job.rowsCollected.length === 0) {
+          // Finished every call but nothing came back — that is a failed
+          // extraction, not a completed one. Don't report it as "done".
+          job.status = "error";
+          job.noData = true;
+          job.error = `Not able to extract — no data returned for ${job.resolution} ${job.startDate} → ${job.endDate}. Check the station has data for this period, or try again later.`;
+        } else {
+          job.status = "done";
+        }
+      }
     } catch (err) {
       if (err instanceof RateLimitReached) {
         job.status = "paused";

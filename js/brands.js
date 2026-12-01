@@ -106,7 +106,10 @@ const BRANDS = {
           headers: ctx.auth.headers, body: { stationCodes: codes, collectTime: ms },
         });
         if (res.body?.failCode === 407) throw new RateLimitReached();
-        for (const row of (res.body?.data || [])) {
+        // Surface the brand's own failure instead of silently treating it as "no data".
+        const apiErr = brandApiError("FusionSolar", res);
+        if (apiErr) throw new Error(apiErr);
+        for (const row of (Array.isArray(res.body?.data) ? res.body.data : [])) {
           rows.push({
             stationId: row.stationCode, timestamp: row.collectTime,
             kwh: Number(row.dataItemMap?.inverter_power ?? row.dataItemMap?.product_power ?? row.dataItemMap?.PVYield ?? 0),
@@ -161,6 +164,8 @@ const BRANDS = {
              + `&api_key=${encodeURIComponent(ctx.auth.apiKey)}`,
           method: "GET",
         });
+        const apiErr = brandApiError("SolarEdge", res);
+        if (apiErr) throw new Error(apiErr);
         const meters = res.body?.energyDetails?.meters || [];
         for (const m of meters) {
           for (const v of (m.values || [])) {
@@ -381,6 +386,21 @@ class RateLimitReached extends Error {
 }
 
 function pad(n) { return String(n).padStart(2, "0"); }
+
+// Builds a readable message from a brand API response that signals failure
+// (HTTP 4xx/5xx, FusionSolar success:false + failCode, SolarEdge {String}/{message}),
+// or returns null when the response looks fine. Shown on the Jobs line as-is.
+function brandApiError(label, res) {
+  const b = res?.body;
+  const status = res?.status;
+  const raw = typeof b === "string" ? b.trim().slice(0, 300) : "";
+  const msg = (b && typeof b === "object" && (b.message || b.String || b.error_description || b.error || b.msg))
+    || (typeof b?.data === "string" ? b.data : "") || raw;
+  const failed = (typeof status === "number" && status >= 400) || (b && typeof b === "object" && b.success === false);
+  if (!failed) return null;
+  const code = b?.failCode != null ? `failCode ${b.failCode}` : (status ? `HTTP ${status}` : "");
+  return `${label} API said: ${msg || "request failed (no message returned)"}${code ? ` (${code})` : ""}`;
+}
 
 // FusionSolar Kpi endpoints: one timestamp per bucket (a day for Hour, a month for Day, a year for Month)
 function iterateFusionCursors(resolution, startDate, endDate) {
