@@ -188,6 +188,7 @@ const App = (() => {
     qs("btnRunExport").addEventListener("click", handleRunExport);
     qs("btnResumeAll").addEventListener("click", handleResumeAll);
     qs("btnAutoJobsRefresh").addEventListener("click", () => renderAutoJobs());
+    qs("btnAutoJobsClear").addEventListener("click", clearCompletedAutoJobs);
     qs("expResolution").addEventListener("change", () => { syncExportFieldVisibility(); refreshExportMonths(); });
     qs("expCompany").addEventListener("change", handleExportCompanyChange);
 
@@ -2149,6 +2150,7 @@ const App = (() => {
     const recent = Date.now() - 14 * 86400000;
     jobs = jobs
       .filter(j => j.status !== "cancelled")
+      .filter(j => !hiddenAutoJobIds().has(j.jobId))
       .filter(j => j.status !== "done" || Date.parse(j.updatedAt || j.createdAt || 0) > recent)
       .sort((a, b) => (a.status === "done") - (b.status === "done") || String(b.createdAt).localeCompare(String(a.createdAt)));
     if (!jobs.length) {
@@ -2183,10 +2185,50 @@ const App = (() => {
     if (j.status === "paused") addBtn("Resume", "resume", true);
     if (j.status === "error") addBtn("Retry", "resume", true);
     if (j.status !== "done") addBtn("Cancel", "cancel");
+    else addBtn("Clear", "clear");
     return row;
   }
 
+  // Clearing a completed job removes it from this list. It asks the scheduler
+  // to retire the job (same "cancel" call; readings already saved are untouched).
+  // If the scheduler refuses, the job is hidden in this browser only instead.
+  const HIDDEN_JOBS_KEY = "slc.hiddenAutoJobs";
+  function hiddenAutoJobIds() {
+    try { return new Set(JSON.parse(localStorage.getItem(HIDDEN_JOBS_KEY) || "[]")); } catch { return new Set(); }
+  }
+  function hideAutoJobLocally(id) {
+    try { const s = hiddenAutoJobIds(); s.add(id); localStorage.setItem(HIDDEN_JOBS_KEY, JSON.stringify([...s])); } catch {}
+  }
+  async function clearAutoJob(j) {
+    try { await SchedulerClient.act("cancel", j.jobId); }
+    catch { hideAutoJobLocally(j.jobId); }
+  }
+
+  async function clearCompletedAutoJobs() {
+    const btn = qs("btnAutoJobsClear");
+    btn.disabled = true;
+    try {
+      const done = (await SchedulerClient.list()).filter(j => j.status === "done" && !hiddenAutoJobIds().has(j.jobId));
+      if (!done.length) { alert("No completed auto-continue jobs to clear."); return; }
+      if (!confirm(`Clear ${done.length} completed auto-continue job(s) from this list? Readings already saved are kept.`)) return;
+      for (const j of done) await clearAutoJob(j);
+      Audit.log("Auto-continue jobs cleared", "", `${done.length} completed job(s)`);
+      await renderAutoJobs();
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function autoJobAction(j, action, btn) {
+    if (action === "clear") {
+      btn.disabled = true;
+      await clearAutoJob(j);
+      Audit.log("Auto-continue job cleared", j.company, `${j.resolution} · ${j.startDate} → ${j.endDate}`);
+      await renderAutoJobs();
+      return;
+    }
     if (action === "cancel" && !confirm(`Stop auto-continuing ${j.company} · ${j.resolution} · ${j.startDate} → ${j.endDate}? Readings already saved are kept.`)) return;
     btn.disabled = true;
     try {
