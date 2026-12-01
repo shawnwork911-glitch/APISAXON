@@ -70,6 +70,9 @@ body{margin:0;font-family:"Segoe UI",Roboto,Helvetica,Arial,sans-serif;backgroun
 .company-main{flex:1;}
 .company-name{font-weight:600;}
 .company-sub{font-size:.78rem;color:var(--muted);}
+.company-note{font-size:.78rem;color:#e5c98a;margin-top:3px;max-width:640px;white-space:pre-wrap;overflow-wrap:anywhere;}
+.company-note{cursor:pointer;}
+.company-note strong{color:var(--ink);font-weight:600;}
 .pill{font-size:.7rem;padding:3px 9px;border-radius:99px;font-weight:700;display:inline-block;}
 .company-status{display:flex;flex-direction:column;align-items:flex-end;gap:4px;}
 .pill.ok{background:rgba(47,174,102,.16);color:var(--ok);}
@@ -579,6 +582,22 @@ tbody tr:last-child td{border-bottom:none;}
   </div>
 </div>
 
+<!-- Station notes modal (opened from the Dashboard) -->
+<div class="modal-overlay" id="notesModalOverlay">
+  <div class="modal" style="max-width:720px;">
+    <div class="modal-top">
+      <h3 id="notesModalTitle">Station notes</h3>
+      <button class="modal-close" id="btnNotesModalClose" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-sub">Write a note or comment against each station. Notes save automatically and show on the Dashboard.</div>
+    <div class="table-scroll" style="max-height:60vh;"><table id="notesModalTable"></table></div>
+    <div class="modal-actions">
+      <span id="notesModalSavedNote" style="font-size:.82rem;color:var(--ok);margin-right:auto;"></span>
+      <button class="btn btn-primary" id="btnNotesModalDone">Done</button>
+    </div>
+  </div>
+</div>
+
 <!-- Excel import modal -->
 <div class="modal-overlay" id="importModalOverlay">
   <div class="modal" style="max-width:940px;">
@@ -693,7 +712,7 @@ tbody tr:last-child td{border-bottom:none;}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.2.0/crypto-js.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://accounts.google.com/gsi/client"></script>
-<script src="js/brands.js?v=20260930k"></script>
+<script src="js/brands.js?v=20261201b"></script>
 <script src="js/signing.js?v=20260930k"></script>
 <script src="js/auth-client.js?v=20260930k"></script>
 <script src="js/proxy-client.js?v=20260930k"></script>
@@ -702,9 +721,9 @@ tbody tr:last-child td{border-bottom:none;}
 <script src="js/templates.js?v=20261117a"></script>
 <script src="js/compare.js?v=20261005c"></script>
 <script src="js/import.js?v=20261002e"></script>
-<script src="js/extraction.js?v=20260930k"></script>
+<script src="js/extraction.js?v=20261201b"></script>
 <script src="js/scheduler-client.js?v=20261103a"></script>
-<script src="js/app.js?v=20261118a"></script>
+<script src="js/app.js?v=20261201b"></script>
 <script>
 /* Export template picker: cards drive the hidden #expTemplate select (which
    app.js reads), and hovering/focusing a card previews its header row. */

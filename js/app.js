@@ -304,6 +304,14 @@ const App = (() => {
       const missingBadge = missing.length
         ? `<span class="pill warn" title="${escapeHtml(missing.map(s => s.name).join(", "))}">⚠ ${missing.length} missing facility_id</span>`
         : "";
+      // Station notes (set in the Edit station IDs table) shown right under the company.
+      const noteMap = conn.templateSettings?.stationNotes || {};
+      const noted = (conn.stations || []).filter(s => (noteMap[s.id] || "").trim());
+      const single = (conn.stations || []).length === 1;
+      const MAX_NOTES = 4;
+      const noteLines = noted.slice(0, MAX_NOTES).map(s =>
+        `<div class="company-note" data-action="notes" data-id="${conn.id}" title="Click to edit notes">📝 ${single ? "" : `<strong>${escapeHtml(s.name)}:</strong> `}${escapeHtml(noteMap[s.id].trim())}</div>`).join("")
+        + (noted.length > MAX_NOTES ? `<div class="company-note">+${noted.length - MAX_NOTES} more note(s) — click to view</div>` : "");
       const row = document.createElement("div");
       row.className = "company-row";
       row.innerHTML = `
@@ -311,9 +319,11 @@ const App = (() => {
         <div class="company-main" data-action="view-stations" data-id="${conn.id}">
           <div class="company-name">${escapeHtml(conn.companyName)}</div>
           <div class="company-sub">${brand.label} · ${(conn.stations || []).length} station(s)</div>
+          ${noteLines}
         </div>
         <div class="company-status">${brand.manual ? "<span class=\"pill ok\">Imported data</span>" : brand.confidence === "verified" ? "<span class=\"pill ok\">Ready</span>" : "<span class=\"pill warn\">Untested endpoints</span>"}${missingBadge}</div>
         <div class="company-actions">
+          <button class="btn btn-ghost" data-action="notes" data-id="${conn.id}">📝 Notes</button>
           ${brand.manual
             ? `<button class="btn btn-ghost" data-action="import" data-id="${conn.id}">Import</button>`
             : `<button class="btn btn-ghost" data-action="extract" data-id="${conn.id}">Extract</button>`}
@@ -322,9 +332,77 @@ const App = (() => {
       root.appendChild(row);
     }
     root.querySelectorAll("[data-action='view-stations']").forEach(el => el.addEventListener("click", () => openStationsModal(el.dataset.id)));
+    // Registered after view-stations; stopPropagation keeps a note click from also opening the stations window.
+    root.querySelectorAll("[data-action='notes']").forEach(el => el.addEventListener("click", (e) => { e.stopPropagation(); openNotesModal(el.dataset.id); }));
     root.querySelectorAll("[data-action='extract']").forEach(b => b.addEventListener("click", () => { showView("extraction"); qs("extCompany").value = b.dataset.id; handleExtractionCompanyChange(); }));
     root.querySelectorAll("[data-action='import']").forEach(b => b.addEventListener("click", () => ExcelImport.open({ companyId: b.dataset.id })));
     root.querySelectorAll("[data-action='delete']").forEach(b => b.addEventListener("click", (e) => { e.stopPropagation(); handleDeleteConnection(b.dataset.id); }));
+  }
+
+  /* ---------------------- station notes window (Dashboard) ----------------------
+     Edits conn.templateSettings.stationNotes directly — the same data the
+     Edit station IDs table uses. The two windows are never open together. */
+  let notesModalConnId = null;
+  let notesModalDirty = false;
+  let notesModalWired = false;
+
+  function openNotesModal(connId) {
+    const conn = connections.find(c => c.id === connId);
+    if (!conn) return;
+    notesModalConnId = connId;
+    notesModalDirty = false;
+    qs("notesModalTitle").textContent = `Station notes — ${conn.companyName}`;
+    qs("notesModalSavedNote").textContent = "";
+    const notes = conn.templateSettings?.stationNotes || {};
+    const stations = conn.stations || [];
+    qs("notesModalTable").innerHTML = stations.length
+      ? `<thead><tr><th>Station</th><th>Note</th></tr></thead><tbody>` + stations.map(s => `
+          <tr>
+            <td style="white-space:nowrap;">${escapeHtml(s.name)}<div class="station-list-code">${escapeHtml(s.id)}</div></td>
+            <td><input type="text" class="notesModalInput" data-station="${escapeHtml(s.id)}" value="${escapeHtml(notes[s.id] || "")}" placeholder="Add a note…" maxlength="500"></td>
+          </tr>`).join("") + `</tbody>`
+      : `<tbody><tr><td class="field-help">No stations cached yet — re-run "Test & Connect" on this company to fetch the station list.</td></tr></tbody>`;
+    if (!notesModalWired) {
+      notesModalWired = true;
+      qs("notesModalTable").addEventListener("input", (e) => {
+        if (!e.target.classList.contains("notesModalInput")) return;
+        const c = connections.find(x => x.id === notesModalConnId);
+        if (!c) return;
+        c.templateSettings = c.templateSettings || TemplateExport.defaultSettings("1");
+        c.templateSettings.stationNotes = c.templateSettings.stationNotes || {};
+        c.templateSettings.stationNotes[e.target.dataset.station] = e.target.value;
+      });
+      qs("notesModalTable").addEventListener("change", async () => {
+        const c = connections.find(x => x.id === notesModalConnId);
+        if (!c) return;
+        const note = qs("notesModalSavedNote");
+        note.style.color = "var(--ok)"; note.textContent = "Saving…";
+        try {
+          await SheetsClient.saveConnection(c);
+          note.textContent = "Saved.";
+          notesModalDirty = true;
+        } catch (err) {
+          note.style.color = "var(--err)";
+          note.textContent = `Could not save: ${err.message}`;
+        }
+      });
+      qs("btnNotesModalDone").addEventListener("click", closeNotesModal);
+      qs("btnNotesModalClose").addEventListener("click", closeNotesModal);
+      qs("notesModalOverlay").addEventListener("click", (e) => { if (e.target.id === "notesModalOverlay") closeNotesModal(); });
+    }
+    qs("notesModalOverlay").classList.add("active");
+  }
+
+  function closeNotesModal() {
+    qs("notesModalOverlay").classList.remove("active");
+    if (notesModalDirty) {
+      const c = connections.find(x => x.id === notesModalConnId);
+      const n = Object.values(c?.templateSettings?.stationNotes || {}).filter(v => (v || "").trim()).length;
+      Audit.log("Edit station notes", c?.companyName || "", `${n} station note(s)`);
+      notesModalDirty = false;
+    }
+    notesModalConnId = null;
+    if (currentView === "dashboard") renderDashboard();
   }
 
   // stationsModalState holds a working copy of the CURRENTLY OPEN company's
