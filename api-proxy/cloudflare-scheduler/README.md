@@ -5,7 +5,7 @@ Finishes long or future-dated extractions on its own. When **Auto-continue on th
 - **Every hour (at :07 UTC)** the Worker continues each active job. It fetches from the day after the last saved day up to the earlier of:
   - the job's end date
   - the latest complete day (yesterday, once it's past 02:00 site time)
-- **Daily API limits** are respected (FusionSolar 25 calls/day, SolarEdge 300). When the limit is used up, the job waits and continues the next day. All jobs on the same company share that company's limit.
+- **Daily API limits** are respected (FusionSolar 25 calls/day, SolarEdge uses V2 credits and a calls-per-minute limit — see js/brands.js). When the limit is used up, the job waits and continues the next day. All jobs on the same company share that company's limit.
 - **When a job catches up**, it waits. Each new day is fetched once it's complete (each new month, for Monthly).
 - **When the end date is saved**, the job is marked **Complete**.
 

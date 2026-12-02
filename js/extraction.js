@@ -45,26 +45,26 @@ const ExtractionEngine = (() => {
 
     try {
       if (job.brand === "solaredge") {
-        // SolarEdge's fetchSeries already accepts the full date range and
-        // chunks internally per brands.js's maxWindowDays — this needs
-        // exactly one call covering job.cursorDate → job.endDate. (Bug fixed
-        // here: this used to pass the end date as BOTH the start and end,
-        // so only the very last day ever actually got requested.)
-        if (job.callsMadeToday < quota.perDay) {
+        // SolarEdge V2 limits each call's window (Hourly 1 day, Daily 28 days, Monthly 1,000 days),
+        // so walk the range one window at a time — checking quota and saving the cursor after
+        // every call, exactly like the other brands. (The old V1 code made one call per range.)
+        const unit = brandDef.resolutionUnit[job.resolution];
+        const windows = chunkDateRange(job.cursorDate, job.endDate, brandDef.maxWindowDays[unit]);
+        for (const [ws, we] of windows) {
+          if (job.status !== "running") break;
+          if (job.callsMadeToday >= quota.perDay) {
+            job.status = "paused"; job.pausedReason = "quota"; job.onProgress(job); break;
+          }
           const rows = await brandDef.fetchSeries(ctx, {
-            stationIds: job.stationIds, resolution: job.resolution,
-            startDate: job.cursorDate, endDate: job.endDate,
+            stationIds: job.stationIds, resolution: job.resolution, startDate: ws, endDate: we,
           });
           job.rowsCollected.push(...rows);
           job.callsMadeToday += 1;
-          job.cursorDate = job.endDate;
+          job.cursorDate = we;
           job.connection.cursor = job.connection.cursor || {};
-          job.connection.cursor[job.resolution] = job.endDate;
+          job.connection.cursor[job.resolution] = we;
           job.onProgress(job);
-        } else {
-          job.status = "paused";
-          job.pausedReason = "quota";
-          job.onProgress(job);
+          if (quota.callDelayMs) await sleep(quota.callDelayMs);
         }
       } else {
         // FusionSolar/etc: iterate date range day-by-day (or per-bucket) so we can

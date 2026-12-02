@@ -93,9 +93,8 @@ export function buildSpans(brand, resolution, from, to) {
     return spans;
   }
   if (brand === "solaredge") {
-    // energyDetails windows: HOUR max 30 days, DAY max 365, MONTH unlimited.
-    const maxDays = { Hourly: 30, Daily: 365, Monthly: null }[resolution];
-    if (!maxDays) return [[from, to]];
+    // V2 /energy windows: HOUR max 24 h, DAY max 1 month, MONTH max 3 years (kept just inside).
+    const maxDays = { Hourly: 1, Daily: 28, Monthly: 1000 }[resolution];
     let s = from;
     while (s <= to) {
       const e = minISO(addDays(s, maxDays - 1), to);

@@ -85,11 +85,22 @@ globalThis.fetch = async (url, opts = {}) => {
   if (url.includes("monitoringapi.solaredge.com")) {
     seCalls++;
     const u = new URL(url);
-    const s = u.searchParams.get("startTime").slice(0, 10), e = u.searchParams.get("endTime").slice(0, 10);
+    assert.ok(u.pathname.startsWith("/v2/sites/999/energy"), "V2 path expected: " + u.pathname);
+    assert.ok(!u.searchParams.has("api_key"), "key must not be in the URL");
+    assert.equal(opts?.headers?.["X-API-Key"], "k");
+    const from = u.searchParams.get("from"), to = u.searchParams.get("to");
+    assert.equal(u.searchParams.get("resolution"), "HOUR");
+    assert.ok(from.endsWith("+08:00") && to.endsWith("+08:00"));
+    const s = from.slice(0, 10), e = to.slice(0, 10);
+    assert.ok(Date.parse(to) - Date.parse(from) <= 24 * 3600e3, "HOUR window over 24 h");
     const values = [];
     for (let d = Date.parse(s + "T00:00:00Z"); d <= Date.parse(e + "T00:00:00Z"); d += 86400e3)
-      for (let h = 0; h < 24; h++) values.push({ date: `${new Date(d).toISOString().slice(0, 10)} ${String(h).padStart(2, "0")}:00:00`, value: 1000 });
-    return ok({ energyDetails: { meters: [{ type: "Production", values }] } });
+      for (let h = 0; h < 24; h++) {
+        // V2 returns bucket starts as UTC instants; site is UTC+8
+        const utc = new Date(d + h * 3600e3 - 8 * 3600e3).toISOString().replace(".000Z", "Z");
+        values.push({ timestamp: utc, value: 1000 });
+      }
+    return ok({ period: { from, to }, unit: "WH", resolution: "HOUR", values });
   }
   throw new Error("unhandled fetch " + url);
 };
@@ -97,7 +108,7 @@ globalThis.fetch = async (url, opts = {}) => {
 /* ---------- unit checks on the date logic ---------- */
 assert.deepEqual(buildSpans("fusionsolar", "Daily", "2026-10-20", "2026-12-05"),
   [["2026-10-20", "2026-10-31"], ["2026-11-01", "2026-11-30"], ["2026-12-01", "2026-12-05"]]);
-assert.equal(buildSpans("solaredge", "Hourly", "2026-10-01", "2026-12-31").length, 4);
+assert.equal(buildSpans("solaredge", "Hourly", "2026-10-01", "2026-12-31").length, 92);
 // 01:00 SGT on 4 Nov: yesterday (3 Nov) not settled yet, so only through 2 Nov
 assert.equal(planJob({ resolution: "Hourly", startDate: "2026-10-01", endDate: "2026-12-31", cursor: "2026-11-02" }, Date.UTC(2026, 10, 3, 17), 8).state, "waiting");
 assert.equal(planJob({ resolution: "Hourly", startDate: "2026-10-01", endDate: "2026-12-31", cursor: "2026-11-02" }, Date.UTC(2026, 10, 3, 19), 8).availEnd, "2026-11-03");

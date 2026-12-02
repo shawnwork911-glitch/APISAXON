@@ -22,7 +22,8 @@
 
 const RATE_LIMIT_DEFAULTS = {
   fusionsolar: { perDay: 25, callDelayMs: 2000, windowMs: 5 * 60 * 1000, windowMax: 500 },
-  solaredge:   { perDay: 300, callDelayMs: 400, windowMs: null, windowMax: null },
+  // V2: quota is monthly credits + calls/minute (Free tier = 2,000 credits, 10 CPM). 6.5 s spacing keeps within 10 CPM; lower it on paid tiers.
+  solaredge:   { perDay: 300, callDelayMs: 6500, windowMs: null, windowMax: null },
   sungrow:     { perDay: 100, callDelayMs: 1000, windowMs: null, windowMax: null },
   solis:       { perDay: 100, callDelayMs: 1000, windowMs: null, windowMax: null },
   growatt:     { perDay: 100, callDelayMs: 1000, windowMs: null, windowMax: null },
@@ -121,56 +122,79 @@ const BRANDS = {
     },
   },
 
-  /* ============================== SOLAREDGE (verified) ============================== */
+  /* ============================== SOLAREDGE (Monitoring API V2) ============================== */
+  // V1 (api_key in the URL, /site/{id}/...) was retired on 2026-11-03. V2 uses a Fleet
+  // API key created as an Application on developer.solaredge.com, sent in the
+  // X-API-Key header, with paths under /v2/sites/{id}/... Not yet tested against a live key.
   solaredge: {
     key: "solaredge",
     label: "SolarEdge",
     vendor: "SolarEdge",
     badge: "SE",
     color: "#2f6fd6",
-    confidence: "verified",
+    confidence: "bestEffort",
     quota: RATE_LIMIT_DEFAULTS.solaredge,
-    quotaNote: "300 calls/day per API key. Hourly windows max 30 days, Daily windows max 365 days, Monthly unlimited — the extractor auto-chunks long ranges.",
+    quotaNote: "V2 quota = monthly credits (1 per successful call) and calls per minute by tier — Free: 2,000 credits, 10/min. Max window per call: Hourly 1 day, Daily 28 days, Monthly 1,000 days, so long ranges take many calls (a year of Hourly ≈ 365).",
+    docsNote: "Needs a Fleet API key (Application on developer.solaredge.com, Fleet Access → My Fleet). Old V1 site/account keys do not work. See the SolarEdge section of the credentials guide.",
     fields: [
       { key: "siteId", label: "Site ID", type: "text", required: true },
-      { key: "apiKey", label: "API Key", type: "password", required: true },
+      { key: "apiKey", label: "Fleet API Key (V2)", type: "password", required: true,
+        help: "From developer.solaredge.com → Create Application → Fleet Access. Shown only once. Old V1 keys will not work." },
+      { key: "utcOffset", label: "Site UTC offset (hours)", type: "text", required: false, placeholder: "8",
+        help: "Used to build the from/to times. Defaults to 8 (Singapore / Hong Kong)." },
       { key: "baseUrl", label: "Base URL", type: "text", required: false,
         placeholder: "https://monitoringapi.solaredge.com" },
     ],
     async buildAuth(creds) {
-      const base = creds.baseUrl?.trim() || "https://monitoringapi.solaredge.com";
-      return { base, apiKey: creds.apiKey, siteId: creds.siteId };
+      // Accept the old value, a bare host, or one already ending in /v2.
+      const host = (creds.baseUrl?.trim() || "https://monitoringapi.solaredge.com").replace(/\/+$/, "").replace(/\/v2$/, "");
+      const off = Number(creds.utcOffset);
+      return { base: `${host}/v2`, apiKey: creds.apiKey, siteId: creds.siteId,
+               utcOffset: Number.isFinite(off) && String(creds.utcOffset).trim() !== "" ? off : 8 };
     },
+    headersFor(auth) { return { "X-API-Key": auth.apiKey, Accept: "application/json" }; },
     async listStations(ctx) {
-      // SolarEdge's model is one site per credential set, so "stations" here
-      // is just the one site — validate it via /details.
+      // One site per credential set — validate it via the site details endpoint.
       const res = await ctx.call("solaredge", {
-        url: `${ctx.auth.base}/site/${ctx.auth.siteId}/details?api_key=${encodeURIComponent(ctx.auth.apiKey)}`,
-        method: "GET",
+        url: `${ctx.auth.base}/sites/${encodeURIComponent(ctx.auth.siteId)}`,
+        method: "GET", headers: BRANDS.solaredge.headersFor(ctx.auth),
       });
-      if (!res.body?.details) throw new Error("Could not read site details — check Site ID / API Key.");
-      return [{ id: ctx.auth.siteId, name: res.body.details.name || ctx.auth.siteId, raw: res.body.details }];
+      const apiErr = brandApiError("SolarEdge", res);
+      if (apiErr) throw new Error(apiErr + " — check Site ID, and that the key is a V2 Fleet API key with access to this site.");
+      const d = res.body?.details || res.body || {};
+      return [{ id: ctx.auth.siteId, name: d.name || d.siteName || ctx.auth.siteId, raw: d }];
     },
     resolutionUnit: { Hourly: "HOUR", Daily: "DAY", Monthly: "MONTH" },
-    maxWindowDays: { HOUR: 30, DAY: 365, MONTH: null },
+    // Max span per call: HOUR 24 h, DAY 1 month, MONTH 3 years (kept just inside each).
+    maxWindowDays: { HOUR: 1, DAY: 28, MONTH: 1000 },
     async fetchSeries(ctx, { resolution, startDate, endDate }) {
       const unit = BRANDS.solaredge.resolutionUnit[resolution];
       const chunks = chunkDateRange(startDate, endDate, BRANDS.solaredge.maxWindowDays[unit]);
+      const off = ctx.auth.utcOffset ?? 8;
       const rows = [];
       for (const [s, e] of chunks) {
-        const res = await ctx.call("solaredge", {
-          url: `${ctx.auth.base}/site/${ctx.auth.siteId}/energyDetails`
-             + `?timeUnit=${unit}&meters=PRODUCTION&startTime=${s} 00:00:00&endTime=${e} 23:59:59`
-             + `&api_key=${encodeURIComponent(ctx.auth.apiKey)}`,
-          method: "GET",
-        });
+        const q = `resolution=${unit}&unit=WH`
+          + `&from=${encodeURIComponent(`${s}T00:00:00${seOffsetStr(off)}`)}`
+          + `&to=${encodeURIComponent(`${e}T23:59:59${seOffsetStr(off)}`)}`;
+        let res;
+        for (let attempt = 0; ; attempt++) {
+          res = await ctx.call("solaredge", {
+            url: `${ctx.auth.base}/sites/${encodeURIComponent(ctx.auth.siteId)}/energy?${q}`,
+            method: "GET", headers: BRANDS.solaredge.headersFor(ctx.auth),
+          });
+          if (res.status !== 429) break;
+          // Per-minute rate limit → wait and retry once; monthly credit limit → stop (resume next cycle).
+          const remaining = Number(res.headers?.["x-ratelimit-remaining-minute"]);
+          if (remaining === 0 && attempt < 2) {
+            await new Promise(r => setTimeout(r, Math.min(65, Number(res.headers?.["retry-after"]) || 60) * 1000));
+            continue;
+          }
+          throw new RateLimitReached();
+        }
         const apiErr = brandApiError("SolarEdge", res);
         if (apiErr) throw new Error(apiErr);
-        const meters = res.body?.energyDetails?.meters || [];
-        for (const m of meters) {
-          for (const v of (m.values || [])) {
-            rows.push({ stationId: ctx.auth.siteId, timestamp: v.date, kwh: (v.value || 0) / 1000, raw: v });
-          }
+        for (const v of (res.body?.values || [])) {
+          rows.push({ stationId: ctx.auth.siteId, timestamp: seLocalStamp(v.timestamp, off), kwh: (Number(v.value) || 0) / 1000, raw: v });
         }
       }
       return rows;
@@ -386,6 +410,19 @@ class RateLimitReached extends Error {
 }
 
 function pad(n) { return String(n).padStart(2, "0"); }
+
+// SolarEdge V2: "+08:00" style offset for from/to, and conversion of a V2 bucket
+// timestamp (ISO, with Z / offset, or already site-local) to site-local "YYYY-MM-DD HH:MM:SS".
+function seOffsetStr(hours) {
+  const sign = hours < 0 ? "-" : "+", a = Math.abs(hours);
+  return `${sign}${pad(Math.floor(a))}:${pad(Math.round((a % 1) * 60))}`;
+}
+function seLocalStamp(ts, offsetHours) {
+  const str = String(ts);
+  if (!/(Z|[+-]\d\d:?\d\d)$/.test(str)) return str.replace("T", " ").slice(0, 19);
+  const d = new Date(Date.parse(str) + offsetHours * 3600000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
 
 // Builds a readable message from a brand API response that signals failure
 // (HTTP 4xx/5xx, FusionSolar success:false + failCode, SolarEdge {String}/{message}),

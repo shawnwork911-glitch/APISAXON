@@ -26,7 +26,8 @@ import { planJob, buildSpans, addDays, localNow, monthStart, monthEnd, pointKey,
 export const QUOTAS = {
   // Keep in step with RATE_LIMIT_DEFAULTS in js/brands.js.
   fusionsolar: { perDay: 25, delayMs: 2000 },
-  solaredge:   { perDay: 300, delayMs: 400 },
+  // SolarEdge V2: monthly credits + calls/minute by tier; 6.5 s spacing fits the Free tier's 10/min.
+  solaredge:   { perDay: 300, delayMs: 6500 },
 };
 // When several jobs share a company's daily API quota, Monthly gets it first,
 // then Daily, then Hourly (ties: oldest job first).
@@ -214,24 +215,38 @@ async function fetchFusionSpan(rc, auth, conn, job, [s, e], utcOffset, counter, 
   return rows;
 }
 
-async function fetchSolarEdgeSpan(rc, conn, job, [s, e], counter, skip) {
+// "+08:00" style offset, and V2 bucket timestamp -> site-local "YYYY-MM-DD HH:MM:SS".
+function offsetStr(hours) {
+  const sign = hours < 0 ? "-" : "+", a = Math.abs(hours);
+  return `${sign}${pad(Math.floor(a))}:${pad(Math.round((a % 1) * 60))}`;
+}
+function seLocalStamp(ts, offsetHours) {
+  const str = String(ts);
+  if (!/(Z|[+-]\d\d:?\d\d)$/.test(str)) return str.replace("T", " ").slice(0, 19);
+  const d = new Date(Date.parse(str) + offsetHours * 3600000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+// SolarEdge Monitoring API V2: Fleet API key in X-API-Key, /v2/sites/{id}/energy, from/to ISO date-times.
+async function fetchSolarEdgeSpan(rc, conn, job, [s, e], utcOffset, counter, skip) {
   const c = conn.credentials || {};
-  const base = (c.baseUrl || "").trim() || "https://monitoringapi.solaredge.com";
+  const host = (c.baseUrl || "").trim().replace(/\/+$/, "").replace(/\/v2$/, "") || "https://monitoringapi.solaredge.com";
   const unit = { Hourly: "HOUR", Daily: "DAY", Monthly: "MONTH" }[job.resolution];
-  const resp = await rc.fetch(`${base}/site/${encodeURIComponent(c.siteId)}/energyDetails?timeUnit=${unit}&meters=PRODUCTION`
-    + `&startTime=${s}%2000:00:00&endTime=${e}%2023:59:59&api_key=${encodeURIComponent(c.apiKey)}`);
+  const off = Number.isFinite(Number(c.utcOffset)) && String(c.utcOffset ?? "").trim() !== "" ? Number(c.utcOffset) : utcOffset;
+  const url = `${host}/v2/sites/${encodeURIComponent(c.siteId)}/energy?resolution=${unit}&unit=WH`
+    + `&from=${encodeURIComponent(`${s}T00:00:00${offsetStr(off)}`)}&to=${encodeURIComponent(`${e}T23:59:59${offsetStr(off)}`)}`;
+  const resp = await rc.fetch(url, { headers: { "X-API-Key": c.apiKey, Accept: "application/json" } });
   counter.calls++;
-  if (resp.status === 429) throw new QuotaHit();
-  transientIfServerError(resp, "SolarEdge energyDetails");
+  if (resp.status === 429) throw new QuotaHit(); // rate or monthly-credit limit: stop, resume next run
+  transientIfServerError(resp, "SolarEdge energy");
   const data = await readJsonLoose(resp);
-  if (!resp.ok) throw new Error(`SolarEdge energyDetails ${resp.status}: ${String(data.String || data.message || data._raw || "").slice(0, 200)}`);
+  if (!resp.ok) throw new Error(`SolarEdge energy ${resp.status}: ${String(data.detail || data.title || data.message || data.String || data._raw || "").slice(0, 200)}`);
   const rows = [];
-  for (const m of data.energyDetails?.meters || []) {
-    for (const v of m.values || []) {
-      const day = String(v.date).slice(0, 10);
-      if (!inSpan(job.resolution, day, s, e) || skip.has(pointKey(job.resolution, day))) continue;
-      rows.push({ stationId: c.siteId, timestamp: v.date, kwh: (v.value || 0) / 1000 });
-    }
+  for (const v of data.values || []) {
+    const timestamp = seLocalStamp(v.timestamp, off);
+    const day = timestamp.slice(0, 10);
+    if (!inSpan(job.resolution, day, s, e) || skip.has(pointKey(job.resolution, day))) continue;
+    rows.push({ stationId: c.siteId, timestamp, kwh: (Number(v.value) || 0) / 1000 });
   }
   return rows;
 }
@@ -271,7 +286,7 @@ async function extractRange(rc, conn, job, plan, callsAllowed, utcOffset) {
       if (!auth) auth = await fusionLogin(rc, conn);
       const rows = job.brand === "fusionsolar"
         ? await fetchFusionSpan(rc, auth, conn, job, span, utcOffset, counter, skip)
-        : await fetchSolarEdgeSpan(rc, conn, job, span, counter, skip);
+        : await fetchSolarEdgeSpan(rc, conn, job, span, utcOffset, counter, skip);
       const names = Object.fromEntries((conn.stations || []).map(st => [String(st.id), st.name]));
       for (const r of rows) {
         out.rows.push({ timestamp: r.timestamp, company: conn.companyName, brand: BRAND_LABEL[job.brand], stationId: r.stationId,
